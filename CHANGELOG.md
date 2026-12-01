@@ -1,3 +1,15 @@
+# [3.6.0](https://github.com/MSpiechowicz/harness-useful-memory/compare/v3.5.1...v3.6.0) (2026-12-01)
+
+
+### Bug Fixes
+
+* **deps:** update rusqlite to 0.41 and url to 2.5.9 ([1024be8](https://github.com/MSpiechowicz/harness-useful-memory/commit/1024be86524b55c9e360c11258383da8b35420e8))
+
+
+### Features
+
+* **notes:** save long notes as linked parts instead of refusing them ([711be17](https://github.com/MSpiechowicz/harness-useful-memory/commit/711be17185197504a39e1a003ad01a9189d83fdc)), closes [#41](https://github.com/MSpiechowicz/harness-useful-memory/issues/41)
+
 ## [3.5.1](https://github.com/MSpiechowicz/harness-useful-memory/compare/v3.5.0...v3.5.1) (2026-11-09)
 
 
