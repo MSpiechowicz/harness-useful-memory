@@ -76,7 +76,7 @@ impl TeamDocStore for MongoStore {
 
         self.write(|ctx| {
             let filter = doc! { "author": &author };
-            let projection = doc! { "_id": cut("$_id", LISTED_ID_MAX) };
+            let projection = doc! { "_id": cut("$_id", LISTED_ID_MAX - 1) };
             let found = ctx.find(kind.table(), filter.clone(), doc! { "_id": 1 }, 0, projection)?;
 
             // Another teammate's write between the read and the delete is retried from a fresh
@@ -183,8 +183,8 @@ fn listed(repo: Option<&str>) -> Document {
 /// whatever they hold.
 fn stored_body(ctx: &mut Ctx<'_>, kind: DocKind, id: &str) -> Result<Option<(Option<String>, String)>, Fail> {
     let projection = doc! {
-        "repo": cut("$repo", DOC_REPO_MAX + 1),
-        "body": cut("$body", TEAM_DOC_BODY_MAX + 1),
+        "repo": cut("$repo", DOC_REPO_MAX),
+        "body": cut("$body", TEAM_DOC_BODY_MAX),
     };
     let found = ctx.find_one(kind.table(), doc! { "_id": id }, projection)?;
 
@@ -202,10 +202,10 @@ fn load(ctx: &mut Ctx<'_>, kind: DocKind, id: &str) -> Result<Option<TeamDoc>, F
 /// [`read_back`]).
 fn doc_fields() -> Document {
     doc! {
-        "_id": cut("$_id", 33),
-        "repo": cut("$repo", DOC_REPO_MAX + 1),
-        "author": cut("$author", TEAM_DOC_AUTHOR_MAX + 1),
-        "body": cut("$body", TEAM_DOC_BODY_MAX + 1),
+        "_id": cut("$_id", 32),
+        "repo": cut("$repo", DOC_REPO_MAX),
+        "author": cut("$author", TEAM_DOC_AUTHOR_MAX),
+        "body": cut("$body", TEAM_DOC_BODY_MAX),
         "created_at": number("$created_at"),
         "updated_at": number("$updated_at"),
     }

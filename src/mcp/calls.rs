@@ -7,7 +7,13 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::Server;
-use super::blocks::{FRAME, hit_block, note_block, rewrite_line, saved_line, similar_line};
+use super::blocks::{
+    FRAME, hit_block, new_parts_line, note_block, older_parts_line, redirect_line, renumbered_line, rewrite_line,
+    saved_line, similar_line, split_line,
+};
+use super::parts;
+use super::parts::save::{self, SavedNote};
+use super::parts::update::{self, Updated};
 use super::reply::{Capped, now};
 use super::scope::{kind, own_root, provenance, scope_arg, target, view};
 use crate::backend::Place;
@@ -16,7 +22,7 @@ use crate::limits::{
     SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX, SIMILAR_MAX,
 };
 use crate::store::{
-    Forget, Hit, Link, NoteDraft, NoteOrigin, NotePatch, Saved, Scope, SearchQuery, StoreError, Target, View, clean,
+    Forget, Hit, Link, NoteDraft, NoteOrigin, NotePatch, Scope, SearchQuery, StoreError, Target, View, clean,
 };
 use crate::support::lang::Lang;
 
@@ -121,6 +127,10 @@ pub(super) struct UpdateArgs {
     /// --expect-revision`, `held save`), never read from what an agent sends.
     #[serde(skip)]
     pub expect_revision: Option<i64>,
+    /// Not an argument of the tool either: the revision the user reviewed the last part of a chain at,
+    /// for an append that goes there from another part (`held save`).
+    #[serde(skip)]
+    pub expect_target_revision: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -188,21 +198,38 @@ struct EntityDeleteArgs {
 }
 
 fn remember(server: &mut Server, args: RememberArgs) -> Result<String, String> {
-    let (target, saved) = save_note(server, args)?;
-    let similar = server
+    let (target, written) = save_note(server, args)?;
+    let SavedNote { saved, parts, older } = written;
+
+    let mut lines = vec![saved_line(&saved)];
+
+    if !parts.is_empty() {
+        lines.push(split_line(&parts));
+    }
+
+    if !older.is_empty() {
+        lines.push(older_parts_line(&older));
+    }
+
+    // The parts of the note resemble each other, so they are not listed as similar notes.
+    let similar: Vec<Hit> = server
         .store
-        .similar(&View::around(&target), saved.id, SIMILAR_MAX)
-        .map_err(|error| error.to_string())?;
+        .similar(&View::around(&target), saved.id, SIMILAR_MAX + parts.len())
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|hit| !parts.contains(&hit.id))
+        .take(SIMILAR_MAX)
+        .collect();
 
     if similar.is_empty() {
-        return Ok(saved_line(&saved));
+        return Ok(lines.join("\n"));
     }
 
     let now = now();
     let home = server.projects.home();
     let mut text = format!(
         "{FRAME}\n{}\nsimilar notes (update or delete them if outdated or duplicate):",
-        saved_line(&saved)
+        lines.join("\n")
     );
 
     for hit in &similar {
@@ -218,19 +245,21 @@ fn remember(server: &mut Server, args: RememberArgs) -> Result<String, String> {
 }
 
 /// Saves the note `args` describe (the body of `note_save`): where it went, and the result.
-pub(super) fn save_note(server: &mut Server, args: RememberArgs) -> Result<(Target, Saved), String> {
+pub(super) fn save_note(server: &mut Server, args: RememberArgs) -> Result<(Target, SavedNote), String> {
     save_note_to(server, args, None)
 }
 
 /// [`save_note`] into the store `place` names (`None`: where the routing sends new notes). Only the
 /// user's own save asks for a place, never an MCP call.
+///
+/// A body over [`crate::limits::BODY_MAX`] characters is saved as linked parts (see [`super::parts`]).
 pub(super) fn save_note_to(
     server: &mut Server,
     args: RememberArgs,
     place: Option<Place>,
-) -> Result<(Target, Saved), String> {
+) -> Result<(Target, SavedNote), String> {
     let target = target(server, args.scope.as_deref(), args.project_path.as_deref())?;
-    let draft = NoteDraft {
+    let mut draft = NoteDraft {
         title: args.title,
         body: args.body,
         kind: kind(&args.kind)?,
@@ -238,6 +267,20 @@ pub(super) fn save_note_to(
         entities: args.entities.unwrap_or_default(),
         provenance: provenance(server, args.project_path.as_deref()),
     };
+
+    // A store bounds the lines of a body before it masks them, so a body whose lines are over the limit
+    // takes parts even when masking shortens it under it.
+    if clean::is_long(&draft.body) {
+        let masked = clean::masked_block(&draft.body);
+
+        if masked.chars().count() > parts::ROOM {
+            let written = save::save(server, &target, &draft, place)?;
+            return Ok((target, written));
+        }
+
+        // Too short for a second part: the masked text is the whole note.
+        draft.body = masked;
+    }
 
     let saved = match place {
         Some(place) => server.store.remember_to(place, &target, &draft),
@@ -247,11 +290,28 @@ pub(super) fn save_note_to(
 
     super::vectors::refresh(server, saved.id);
 
-    Ok((target, saved))
+    Ok((target, SavedNote::whole(saved)))
 }
 
 fn update(server: &mut Server, args: UpdateArgs) -> Result<String, String> {
-    update_note(server, args).map(|saved| saved_line(&saved))
+    parts::check_whole_body(args.body.as_deref())?;
+
+    let updated = update_note(server, args)?;
+    let mut lines = vec![saved_line(&updated.saved)];
+
+    if !updated.added.is_empty() {
+        lines.push(new_parts_line(&updated.added));
+    }
+
+    if !updated.renumbered.is_empty() {
+        lines.push(renumbered_line(&updated.renumbered));
+    }
+
+    if let Some((asked, k, n)) = updated.redirected {
+        lines.push(redirect_line(asked, k, n, updated.saved.id));
+    }
+
+    Ok(lines.join("\n"))
 }
 
 /// Why [`update_note_typed`] changed nothing.
@@ -272,12 +332,15 @@ impl UpdateError {
 }
 
 /// Changes the note `args` name (the body of `note_update`).
-pub(super) fn update_note(server: &mut Server, args: UpdateArgs) -> Result<Saved, String> {
+pub(super) fn update_note(server: &mut Server, args: UpdateArgs) -> Result<Updated, String> {
     update_note_typed(server, args).map_err(UpdateError::message)
 }
 
 /// [`update_note`], telling a note that is not at the expected revision apart from other failures.
-pub(super) fn update_note_typed(server: &mut Server, args: UpdateArgs) -> Result<Saved, UpdateError> {
+///
+/// An append that would take a note past [`crate::limits::BODY_MAX`] characters continues it in new parts, and an
+/// append to a part of a linked chain goes to the last part (see [`super::parts`]).
+pub(super) fn update_note_typed(server: &mut Server, args: UpdateArgs) -> Result<Updated, UpdateError> {
     let view = view(server, args.scope.as_deref(), args.project_path.as_deref()).map_err(UpdateError::Failed)?;
     let patch = NotePatch {
         title: args.title,
@@ -293,6 +356,12 @@ pub(super) fn update_note_typed(server: &mut Server, args: UpdateArgs) -> Result
         provenance: provenance(server, args.project_path.as_deref()),
         expected_revision: args.expect_revision,
     };
+
+    if patch.append.is_some()
+        && let Some(updated) = update::append(server, &view, args.id, &patch, args.expect_target_revision)?
+    {
+        return Ok(updated);
+    }
 
     let saved = match server.store.update(&view, args.id, &patch) {
         Ok(saved) => saved,
@@ -310,7 +379,7 @@ pub(super) fn update_note_typed(server: &mut Server, args: UpdateArgs) -> Result
         super::vectors::refresh(server, saved.id);
     }
 
-    Ok(saved)
+    Ok(Updated::whole(saved))
 }
 
 fn search(server: &mut Server, args: SearchArgs, reserved: usize) -> Result<String, String> {

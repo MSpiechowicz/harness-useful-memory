@@ -486,6 +486,61 @@ fn a_held_update_of_a_note_changed_since_is_shown_again_against_the_note_as_it_i
     assert_eq!(listed(&guarded), Vec::<Value>::new());
 }
 
+/// An append to a part that is not the last goes to the last part. The user reviews it against the
+/// part it was asked for, so a change to the last part since is shown again, not saved over.
+#[test]
+fn a_held_append_to_an_earlier_part_is_shown_again_when_the_last_part_changed() {
+    let guarded = Guarded::new();
+    let mut chat = guarded.chat_server();
+    let long = json!({
+        "title": "Gateway retry notes",
+        "body": "A paragraph about how the gateway retries a failed call.\n\n".repeat(200),
+        "kind": "decision",
+        "scope": "global",
+    });
+    assert!(!is_error(&tool(&mut chat, "note_save", long)));
+
+    guarded.rules(false, (true, true), (true, false));
+    guarded.desktop_alive();
+    let held = held_id(&tool(
+        &mut chat,
+        "note_update",
+        json!({ "id": 1, "append": "Appended by the agent", "scope": "global" }),
+    ));
+    let shown = waiting(&guarded, &held);
+    assert_eq!(shown["current"]["appendTo"]["id"], 2, "the part the text goes to");
+    let first = shown["revision"].as_str().expect("revision").to_owned();
+
+    // The last part changes before the review, which shows part 1 only.
+    let root = guarded.repo.to_string_lossy().into_owned();
+    ok(
+        &guarded,
+        &["notes", "update", "2", "--json", "--project", &root],
+        r#"{ "tags": ["retagged"] }"#,
+    );
+
+    let changed = refused(&guarded, &["held", "save", &held, "--json", "--expect", &first], "");
+    assert_eq!(changed["error"], "changed");
+    assert!(
+        changed["message"].as_str().expect("message").contains("goes to"),
+        "{changed}"
+    );
+
+    let mut reader = guarded.server(None, &guarded.repo);
+    let read = tool(&mut reader, "note_get", json!({ "ids": [1, 2], "scope": "global" }));
+    assert!(!text(&read).contains("Appended by the agent"), "nothing was written");
+
+    // Shown again against the part as it is, it saves to the last part.
+    let again = waiting(&guarded, &held);
+    assert_eq!(again["current"]["appendTo"]["id"], 2);
+    assert_ne!(again["current"]["appendTo"], shown["current"]["appendTo"]);
+    let second = again["revision"].as_str().expect("revision").to_owned();
+
+    ok(&guarded, &["held", "save", &held, "--json", "--expect", &second], "");
+    let read = tool(&mut reader, "note_get", json!({ "ids": [2], "scope": "global" }));
+    assert!(text(&read).contains("Appended by the agent"), "{}", text(&read));
+}
+
 /// An update held while the team database could not be read has no `current`. Saved once the note
 /// can be read, it is shown against the note as it is, like an update of a note that changed since.
 #[test]
@@ -1452,4 +1507,57 @@ fn a_place_is_refused_for_a_held_item_when_nothing_is_routed_remote_and_local_an
     let done = ok(&guarded, &["held", "save", &saved, "--json"], "");
     assert_eq!(done["saved"]["kind"], "note");
     assert!(done["saved"].get("place").is_none(), "{done}");
+}
+
+/// A held append to a note that was no part of a whole chain when it was held is shown again when a
+/// chain forms before the review is saved: the text would go to a note the user never saw.
+#[test]
+fn a_held_append_is_shown_again_when_a_chain_forms_after_the_hold() {
+    let guarded = Guarded::new();
+    let mut chat = guarded.chat_server();
+    let first = json!({
+        "title": "Gateway retry notes (1/2)",
+        "body": "A paragraph about how the gateway retries a failed call.\n\nPart 1 of 2 · next #99",
+        "kind": "decision",
+        "scope": "global",
+    });
+    assert!(!is_error(&tool(&mut chat, "note_save", first)));
+
+    guarded.rules(false, (true, true), (true, false));
+    guarded.desktop_alive();
+    let held = held_id(&tool(
+        &mut chat,
+        "note_update",
+        json!({ "id": 1, "append": "Reviewed against note 1", "scope": "global" }),
+    ));
+    let shown = waiting(&guarded, &held);
+    assert!(shown["current"].get("appendTo").is_none(), "{shown}");
+    let revision = shown["revision"].as_str().expect("revision").to_owned();
+
+    // The second part appears after the hold.
+    let root = guarded.repo.to_string_lossy().into_owned();
+    ok(
+        &guarded,
+        &["notes", "save", "--json", "--project", &root],
+        r#"{ "title": "Gateway retry notes (2/2)", "body": "Other text.\n\nPart 2 of 2 · previous #1", "kind": "note", "scope": "global" }"#,
+    );
+
+    let changed = refused(&guarded, &["held", "save", &held, "--json", "--expect", &revision], "");
+    assert_eq!(changed["error"], "changed");
+
+    let mut reader = guarded.server(None, &guarded.repo);
+    let read = tool(&mut reader, "note_get", json!({ "ids": [1, 2], "scope": "global" }));
+    assert!(!text(&read).contains("Reviewed against note 1"), "nothing was written");
+
+    // Shown again against the chain as it is, the text goes to the last part.
+    let again = waiting(&guarded, &held);
+    assert_eq!(again["current"]["appendTo"]["id"], 2, "{again}");
+    let second = again["revision"].as_str().expect("revision").to_owned();
+
+    ok(&guarded, &["held", "save", &held, "--json", "--expect", &second], "");
+
+    let read = tool(&mut reader, "note_get", json!({ "ids": [2], "scope": "global" }));
+    assert!(text(&read).contains("Reviewed against note 1"), "{}", text(&read));
+    let read = tool(&mut reader, "note_get", json!({ "ids": [1], "scope": "global" }));
+    assert!(!text(&read).contains("Reviewed against note 1"), "{}", text(&read));
 }

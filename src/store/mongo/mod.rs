@@ -1225,9 +1225,11 @@ fn id_only() -> Document {
     doc! { "_id": number("$_id") }
 }
 
-/// The string at `path` cut to `max` characters by the server; `null` when it is not a string.
+/// The string at `path` cut to `max + 1` characters by the server, so a value written by hand
+/// cannot make a reply of any size; the one character over the limit keeps such a value recognizably
+/// longer than anything this server writes. `null` when it is not a string.
 fn cut(path: &str, max: usize) -> Bson {
-    let max = i64::try_from(max).unwrap_or(i64::MAX);
+    let max = i64::try_from(max.saturating_add(1)).unwrap_or(i64::MAX);
 
     Bson::Document(doc! {
         "$cond": [
@@ -1238,7 +1240,7 @@ fn cut(path: &str, max: usize) -> Bson {
     })
 }
 
-/// The first `count` items of the array at `path`, strings cut to `max` characters (other items
+/// The first `count` items of the array at `path`, strings cut as [`cut`] does (other items
 /// become `null`); an empty array when it is not an array.
 fn cut_list(path: &str, count: usize, max: usize) -> Bson {
     let count = i64::try_from(count).unwrap_or(i64::MAX);

@@ -746,6 +746,20 @@ pub trait MemoryStore: Send {
         }
     }
 
+    /// The notes a save of `title` into `place` (where the routing sends new notes when `None`)
+    /// could replace, as [`MemoryStore::remember`] compares titles: [`MemoryStore::find_by_title`]
+    /// for a store of one place. A store of two places looks in each one the save may write to, so
+    /// a note with the title in either is found.
+    fn find_by_title_for_save(
+        &mut self,
+        place: Option<crate::backend::Place>,
+        target: &Target,
+        title: &str,
+    ) -> Result<Vec<Note>, StoreError> {
+        let _ = place;
+        Ok(self.find_by_title(target, title)?.into_iter().collect())
+    }
+
     /// Whether notes have to be English (the English notes setting, kept in the database so a
     /// team shares it). On when nothing is stored. The default is on, for a store that keeps no
     /// settings.
@@ -801,5 +815,26 @@ pub trait MemoryStore: Send {
         Err(StoreError::Invalid(
             "this store keeps its notes in one place".to_owned(),
         ))
+    }
+
+    /// [`Self::remember_to`] for a note that continues note `beside` (a part of the same chain): it is
+    /// kept where `beside` is, and is recorded as waiting for the team database when `beside` is, so
+    /// that a chain saved offline is copied whole. The default is [`Self::remember_to`].
+    fn remember_beside(
+        &mut self,
+        place: crate::backend::Place,
+        target: &Target,
+        draft: &NoteDraft,
+        beside: i64,
+    ) -> Result<Saved, StoreError> {
+        let _ = beside;
+        self.remember_to(place, target, draft)
+    }
+
+    /// Whether the notes of `scope` are kept in two places a save can pick between
+    /// ([`MemoryStore::remember_to`]): a scope routed `remote+local`. The default is `false`.
+    fn picks_place(&self, scope: Scope) -> bool {
+        let _ = scope;
+        false
     }
 }

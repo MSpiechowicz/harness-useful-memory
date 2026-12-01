@@ -4,7 +4,12 @@
 //!
 //! - `notes save --json [--project PATH] [--client NAME] [--place remote|local]` reads `{title, body,
 //!   kind, tags, entities, scope}` (`scope` `repo`, the default, or `global`) on standard input and
-//!   prints `{"id": N, "title": "...", "scope": "repo"}`.
+//!   prints `{"id": N, "title": "...", "scope": "repo"}`. A body over 8000 characters is saved as up to
+//!   10 linked notes titled `Title (1/3)`, `Title (2/3)` and so on, each ending with a line that names
+//!   the parts before and after it: `id` and `title` are the first part's, and `"parts": [N, ...]` lists
+//!   every part in order (the key is left out for a note that was not cut). Saving the same text again
+//!   updates the same notes. A text that would take more than 10 parts, or a title a part would take that
+//!   another note has, is `refused`, saving nothing.
 //! - `--place` picks where the note goes when the notes of its scope are set to `remote+local`
 //!   (without it a note goes where `remote_local_saves` says, the team database by default, except
 //!   that a title a note on this computer has already is updated there, online or not, and listed
@@ -23,7 +28,10 @@
 //!   is `notFound`. With `--expect-revision` the note is changed only if it is still at revision `N`
 //!   (what the editor read), checked in the same step as the write: any other revision is
 //!   `{"error": "changed", "message": "...", "revision": M}` (the revision it is at now), exit 1,
-//!   and nothing is changed. While the team database is unreachable (the offline fallback) a change
+//!   and nothing is changed. An `append` that takes the note past 8000 characters continues it in new
+//!   linked parts, and one to a part that is not the last goes to the last part (see `note_update`): `id`
+//!   is then the note that changed, and `"parts": [N, ...]` lists the new parts (left out when there are
+//!   none). While the team database is unreachable (the offline fallback) a change
 //!   to a team note is kept on this computer and applied when it is back: the answer is `{"id": N,
 //!   "title": ..., "queued": true, "message": "saved on this computer, applied when the remote
 //!   database is back"}` (`title` is the new title when the change gives one, else `null`), and
@@ -42,7 +50,7 @@ use crate::cli::{self, Args};
 use crate::cli_held::{
     Code, PATCH_FIELDS, Saver, arguments_of, check_place, client_of, place_of, read_draft, refused, refused_with,
 };
-use crate::mcp::user::{self, UpdateError};
+use crate::mcp::user::{self, SavedNote, UpdateError};
 use crate::store::pending::mark_not_listed;
 use crate::store::pending_updates::QUEUED_MESSAGE;
 
@@ -102,13 +110,19 @@ pub(super) fn save(args: &[Option<&str>]) -> ExitCode {
         None => user::save_note(&mut saver.server, arguments),
     };
 
-    let saved = match saved {
+    let SavedNote { saved, parts, .. } = match saved {
         Ok(saved) => saved,
         Err(message) => return saver.refused(Code::Refused, &message),
     };
 
     let title = title_of(&mut saver, saved.id);
     let mut shown = json!({ "id": saved.id, "title": title, "scope": saved.scope.as_str() });
+
+    // A body over the limit was saved as linked parts: `id` is the first.
+    if !parts.is_empty() {
+        shown["parts"] = json!(parts);
+    }
+
     warn_not_english(&mut saver, saved.id, &mut shown);
 
     if let Some(place) = place {
@@ -164,8 +178,8 @@ pub(super) fn update(args: &[Option<&str>]) -> ExitCode {
     arguments.insert("id".to_owned(), json!(id));
     let new_title = arguments.get("title").and_then(Value::as_str).map(str::to_owned);
 
-    let saved = match user::update_note_expecting(&mut saver.server, Value::Object(arguments), expect) {
-        Ok(saved) => saved,
+    let updated = match user::update_note_expecting(&mut saver.server, Value::Object(arguments), expect, None) {
+        Ok(updated) => updated,
         Err(UpdateError::Stale { revision, message }) => {
             return refused_with(
                 Code::Changed,
@@ -175,6 +189,9 @@ pub(super) fn update(args: &[Option<&str>]) -> ExitCode {
         }
         Err(error) => return saver.refused(Code::Refused, &error.message()),
     };
+
+    let parts = updated.new_parts();
+    let saved = updated.saved;
 
     // The change waits for the team database: the note cannot be read to tell its title.
     if saved.queued {
@@ -186,6 +203,13 @@ pub(super) fn update(args: &[Option<&str>]) -> ExitCode {
 
     let title = title_of(&mut saver, saved.id);
     let mut shown = json!({ "id": saved.id, "title": title });
+
+    // An append past the limit continued the note in new parts, and one to a part that is not the last
+    // went to the last part: `id` is the note that changed.
+    if !parts.is_empty() {
+        shown["parts"] = json!(parts);
+    }
+
     warn_not_english(&mut saver, saved.id, &mut shown);
 
     println!("{shown}");

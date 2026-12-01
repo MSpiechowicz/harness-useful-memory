@@ -985,8 +985,8 @@ fn an_update_whose_body_and_append_together_are_too_long_is_refused_when_it_is_q
     rig.cut();
 
     let patch = NotePatch {
-        body: Some("a".repeat(3000)),
-        append: Some("b".repeat(3000)),
+        body: Some("a".repeat(harness_memory::limits::BODY_MAX / 2 + 1)),
+        append: Some("b".repeat(harness_memory::limits::BODY_MAX / 2 + 1)),
         ..NotePatch::default()
     };
     let error = store
@@ -1001,7 +1001,7 @@ fn an_update_whose_body_and_append_together_are_too_long_is_refused_when_it_is_q
 fn a_queued_change_too_long_to_apply_is_kept_cut_and_does_not_stop_the_queue() {
     let rig = Rig::new();
     let too_long = NotePatch {
-        body: Some("x".repeat(4000)),
+        body: Some("x".repeat(harness_memory::limits::BODY_MAX)),
         append: Some("tail".to_owned()),
         ..NotePatch::default()
     };

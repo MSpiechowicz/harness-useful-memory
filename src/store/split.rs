@@ -508,6 +508,24 @@ impl SplitStore {
         }
     }
 
+    /// True when the local note `id` (as the tools show it) saved in the scope of `target` is listed as
+    /// waiting for the team database.
+    fn is_listed(&self, target: &Target, id: i64) -> bool {
+        let Some(fallback) = &self.fallback else {
+            return false;
+        };
+
+        let (side, raw) = decode(id);
+        let scope = scope_label(target);
+
+        side == Side::Local
+            && fallback
+                .pending
+                .entries(Kind::Notes, &fallback.team)
+                .iter()
+                .any(|entry| entry.id == raw && entry.scope == scope)
+    }
+
     /// Lists the local note `id` titled `title`, saved in the scope of `target` (which saves to the team database)
     /// while the team database was unreachable, as waiting to be copied (a note listed already stays
     /// listed once). False when the list could not be changed: the note stays here, unlisted.
@@ -1686,6 +1704,46 @@ impl SplitStore {
         }
     }
 
+    /// The notes a save of `title` into `place` could replace (see [`MemoryStore::find_by_title_for_save`]).
+    ///
+    /// A scope routed `remote+local` writes to the store the save picks, and a save that picks none
+    /// but would go to the team database goes to this computer instead when a note of that title is
+    /// here (see [`Self::kept_here`]): the stores such a save can write to are all looked in. Any other
+    /// scope has the one store [`Self::write_side`] names.
+    fn find_by_title_for_save_once(
+        &mut self,
+        place: Option<Place>,
+        target: &Target,
+        title: &str,
+    ) -> Result<Vec<Note>, StoreError> {
+        self.settle();
+        let scope = target_scope(target);
+
+        if self.configured(scope) != NotesPlace::RemoteLocal {
+            return Ok(self.find_by_title_once(target, title)?.into_iter().collect());
+        }
+
+        let sides = match place {
+            Some(Place::Local) => vec![Side::Local],
+            Some(Place::Remote) => vec![Side::Team],
+            None if self.write_side(scope) == Side::Team => vec![Side::Team, Side::Local],
+            None => vec![Side::Local],
+        };
+
+        let mut found = Vec::new();
+
+        for side in sides {
+            if let Some(note) = self.store(side).find_by_title(target, title)? {
+                found.push(Note {
+                    id: encode(side, note.id)?,
+                    ..note
+                });
+            }
+        }
+
+        Ok(found)
+    }
+
     /// The setting of the store new notes go to: the team database when a scope saves there, else
     /// this computer's file.
     fn english_notes_once(&mut self) -> Result<bool, StoreError> {
@@ -1732,6 +1790,31 @@ impl MemoryStore for SplitStore {
                 other => other,
             },
         }
+    }
+
+    fn remember_beside(
+        &mut self,
+        place: Place,
+        target: &Target,
+        draft: &NoteDraft,
+        beside: i64,
+    ) -> Result<Saved, StoreError> {
+        // Asked before the save: a save settles first, which copies what waits and takes it off the list.
+        let waiting = place == Place::Local && self.is_listed(target, beside);
+
+        let saved = self.remember_to(place, target, draft)?;
+
+        if !waiting {
+            return Ok(saved);
+        }
+
+        let not_listed = !self.record_offline(target, decode(saved.id).1, &draft.title);
+
+        Ok(Saved { not_listed, ..saved })
+    }
+
+    fn picks_place(&self, scope: Scope) -> bool {
+        self.configured(scope) == NotesPlace::RemoteLocal
     }
 
     fn update(&mut self, view: &View, id: i64, patch: &NotePatch) -> Result<Saved, StoreError> {
@@ -1870,6 +1953,15 @@ impl MemoryStore for SplitStore {
 
     fn find_by_title(&mut self, target: &Target, title: &str) -> Result<Option<Note>, StoreError> {
         self.attempt(|this| this.find_by_title_once(target, title))
+    }
+
+    fn find_by_title_for_save(
+        &mut self,
+        place: Option<Place>,
+        target: &Target,
+        title: &str,
+    ) -> Result<Vec<Note>, StoreError> {
+        self.attempt(|this| this.find_by_title_for_save_once(place, target, title))
     }
 
     fn english_notes(&mut self) -> Result<bool, StoreError> {

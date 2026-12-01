@@ -10,13 +10,12 @@ use mongodb::bson::{Bson, Document, doc};
 use super::search::{english_terms, terms};
 use super::{Ctx, ENTITIES, Fail, NOTES, RELATIONS, graph, int, now, project_of, scope_of, scope_value, strings};
 use super::{PATH_MAX, SOURCE_MAX, cut, flag, id_only, note_fields, number, text, visible};
-use crate::limits::{BODY_MAX, ENTITY_MAX, GET_IDS_MAX};
+use crate::limits::{ENTITY_MAX, GET_IDS_MAX};
 use crate::store::{
     Authors, Forgotten, Note, NoteDraft, NoteKind, NotePatch, NoteUsage, Provenance, Saved, StoreError, Target, View,
     clean,
 };
 use crate::support::lang;
-use crate::support::redact::redact_text;
 
 /// A [`NoteDraft`] cleaned and checked.
 pub(super) struct CleanDraft {
@@ -110,8 +109,7 @@ pub(super) fn author_fields(prefix: &str, author: &(Option<String>, Option<Strin
 /// The author fields a read asks for, each bounded. A document an older server wrote has none, and
 /// reads as no author.
 pub(super) fn author_projection() -> Document {
-    // One character over the limit, so a longer name still reads as too long.
-    let limit = crate::limits::TEAM_DOC_AUTHOR_MAX + 1;
+    let limit = crate::limits::TEAM_DOC_AUTHOR_MAX;
 
     doc! {
         "added_by_name": cut("$added_by_name", limit),
@@ -312,7 +310,7 @@ pub(super) fn remember(
 }
 
 /// Applies `patch` at the revision it read. The body is masked after `append` is joined to it, so
-/// a secret split across the two is masked as a whole (see [`clean::join_masked`]).
+/// a secret split across the two is masked as a whole (see [`clean::patched_text`]).
 pub(super) fn update(
     ctx: &mut Ctx<'_>,
     view: &View,
@@ -330,18 +328,7 @@ pub(super) fn update(
     let title_norm = clean::normalize(&title);
     ensure_title_free(ctx, &note, &title_norm)?;
 
-    let body = patch.body.as_deref().unwrap_or(&note.body);
-    let body = match &patch.append {
-        Some(append) => clean::join_masked(body, append),
-        None => redact_text(body),
-    };
-
-    let length = body.chars().count();
-    if length > BODY_MAX {
-        return Err(Fail::Store(StoreError::Invalid(format!(
-            "body would be {length} characters (most {BODY_MAX}); shorten it with body instead of append"
-        ))));
-    }
+    let body = clean::patched_text(&note.body, patch.body.as_deref(), patch.append.as_deref()).map_err(Fail::Store)?;
 
     let kind = patch.kind.unwrap_or(note.kind);
     let tags = patch.tags.clone().unwrap_or_else(|| note.tags.clone());

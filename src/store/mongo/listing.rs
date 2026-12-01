@@ -129,7 +129,7 @@ pub(super) fn list(ctx: &mut Ctx<'_>, query: &NoteListQuery) -> Result<NotePage,
     if query.sort == NoteSort::AddedBy {
         paging.push(doc! { "$addFields": {
             AUTHOR_RANK: { "$cond": [unknown_author(), 1, 0] },
-            AUTHOR_ORDER: { "$toLower": cut("$added_by_name", TEAM_DOC_AUTHOR_MAX + 1) },
+            AUTHOR_ORDER: { "$toLower": cut("$added_by_name", TEAM_DOC_AUTHOR_MAX) },
         } });
         fields.insert(AUTHOR_RANK, 1);
         fields.insert(AUTHOR_ORDER, 1);
@@ -178,7 +178,7 @@ fn author_match(filter: &AuthorFilter) -> Document {
 
 /// True (as an aggregation expression) for a note with no name that is a string, or a blank one.
 fn unknown_author() -> Bson {
-    let name = cut("$added_by_name", TEAM_DOC_AUTHOR_MAX + 1);
+    let name = cut("$added_by_name", TEAM_DOC_AUTHOR_MAX);
 
     Bson::Document(doc! { "$or": [{ "$eq": [name.clone(), Bson::Null] }, { "$eq": [name, ""] }] })
 }
@@ -189,7 +189,7 @@ fn unknown_author() -> Bson {
 fn author_groups() -> Vec<Document> {
     vec![
         doc! { "$group": {
-            "_id": cut("$added_by_name", TEAM_DOC_AUTHOR_MAX + 1),
+            "_id": cut("$added_by_name", TEAM_DOC_AUTHOR_MAX),
             "count": { "$sum": 1_i64 },
         } },
         doc! { "$addFields": { "unknown_first": { "$cond": [

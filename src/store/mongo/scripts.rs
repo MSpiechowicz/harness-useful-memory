@@ -250,10 +250,10 @@ fn script_fields() -> Document {
     let mut fields = doc! {
         "_id": number("$_id"),
         "project": cut("$project", PATH_MAX),
-        "name": cut("$name", SCRIPT_NAME_MAX + 1),
-        "description": cut("$description", SCRIPT_DESCRIPTION_MAX + 1),
+        "name": cut("$name", SCRIPT_NAME_MAX),
+        "description": cut("$description", SCRIPT_DESCRIPTION_MAX),
         "language": cut("$language", LANGUAGE_MAX),
-        "body": cut("$body", SCRIPT_BODY_MAX + 1),
+        "body": cut("$body", SCRIPT_BODY_MAX),
         "timeout_secs": number("$timeout_secs"),
         "source": cut("$source", SOURCE_MAX),
         "writer_root": cut("$writer_root", PATH_MAX),

@@ -9,7 +9,10 @@
 //!   removes it, printing `{"saved": {"kind": "note", "id": N}}` or
 //!   `{"saved": {"kind": "script", "name": "..."}}`; a note that is clearly not English, with the
 //!   English notes setting on, is saved all the same and the object gets `"warning":
-//!   "not-english"` (and a line on stderr). While the team database is unreachable (the offline
+//!   "not-english"` (and a line on stderr). A held note over 8000 characters is saved as up to 10 linked
+//!   parts: `id` is the first and `"parts": [N, ...]` lists every part in order (left out for a note
+//!   that was not cut). A held `append` that takes the note past 8000 characters continues it in new
+//!   parts the same way, `id` being the note that changed and `parts` the new ones. While the team database is unreachable (the offline
 //!   fallback) a held `note_update` of a team note is not `gone` (the note cannot be read): it is
 //!   kept on this computer and applied when the database is back, against the `revision` the held
 //!   `current` has (an older held file has none), and the answer is `{"saved": {"kind": "note",
@@ -69,7 +72,7 @@ use crate::Server;
 use crate::backend::{NotesPlace, Place, Secrets};
 use crate::cli::{self, Args};
 use crate::held::{Claim, HELD_FILE_MAX, HeldItem, HeldStore, HeldTool};
-use crate::mcp::user;
+use crate::mcp::user::{self, SavedNote};
 use crate::open::{notes_place, open_server};
 use crate::store::pending::mark_not_listed;
 use crate::store::pending_updates::QUEUED_MESSAGE;
@@ -77,7 +80,7 @@ use crate::store::{Author, Scope, clean};
 use crate::support::Env;
 use crate::support::paths::validate_project_dir;
 use crate::support::private::is_lowercase_uuid;
-use stale::{note_named, stale_current};
+use stale::{changed_message, stale_current};
 
 /// The usage of these commands, for the executable's usage line.
 pub const USAGE: &str = "held list --json [--chat KEY] | held save <heldId> --json [--expect REVISION] [--place remote|local] [< \
@@ -554,7 +557,7 @@ fn save(args: &[Option<&str>]) -> ExitCode {
     match stale_current(&mut saver, &claim.item, edited.as_ref()) {
         Ok(None) => {}
         Ok(Some(current)) => {
-            let mut message = format!("{} changed since the agent's update was held", note_named(&claim.item));
+            let mut message = changed_message(&claim.item, &current);
 
             if let Err(why) = claim.refresh(current) {
                 message = format!("{message} ({why})");
@@ -637,12 +640,12 @@ fn saved_item(
     match item.tool {
         HeldTool::NoteSave => {
             let arguments = Value::Object(arguments);
-            let saved = match place {
+            let SavedNote { saved, parts, .. } = match place {
                 Some(place) => user::save_note_to(server, arguments, place),
                 None => user::save_note(server, arguments),
             }
             .map_err(refused)?;
-            let mut shown = note_saved(server, saved.id);
+            let mut shown = note_saved(server, saved.id, &parts);
 
             if saved.not_listed {
                 mark_not_listed(&mut shown);
@@ -675,14 +678,23 @@ fn saved_item(
                 None
             };
 
-            let saved = user::update_note_expecting(server, Value::Object(arguments), shown_at)
+            // An append that goes to the last part of a chain is written to the part the user was shown.
+            let reviewed_target = item
+                .current
+                .get("appendTo")
+                .and_then(|target| target.get("revision"))
+                .and_then(Value::as_i64);
+
+            let updated = user::update_note_expecting(server, Value::Object(arguments), shown_at, reviewed_target)
                 .map_err(|error| refused(error.message()))?;
+            let parts = updated.new_parts();
+            let saved = updated.saved;
 
             if saved.queued {
                 return Ok(json!({ "kind": "note", "id": saved.id, "queued": true, "message": QUEUED_MESSAGE }));
             }
 
-            Ok(note_saved(server, saved.id))
+            Ok(note_saved(server, saved.id, &parts))
         }
         HeldTool::ScriptSave => {
             let arguments = Value::Object(arguments);
@@ -706,11 +718,16 @@ fn saved_item(
     }
 }
 
-/// `{"kind": "note", "id": N}` for the note the user saved, with `"warning": "not-english"` (and
-/// the same line on stderr) when it is clearly not English and the store keeps English notes. The
-/// user's save is never refused for it.
-fn note_saved(server: &mut Server, id: i64) -> Value {
+/// `{"kind": "note", "id": N}` for the note the user saved, with `"parts": [...]` when the text was
+/// saved as linked parts (`id` is the first, or for an update the note that changed), and `"warning":
+/// "not-english"` (and the same line on stderr) when it is clearly not English and the store keeps
+/// English notes. The user's save is never refused for it.
+fn note_saved(server: &mut Server, id: i64, parts: &[i64]) -> Value {
     let mut saved = json!({ "kind": "note", "id": id });
+
+    if !parts.is_empty() {
+        saved["parts"] = json!(parts);
+    }
 
     if user::not_english(server, id, None) {
         eprintln!("harness-memory: {}", user::NOT_ENGLISH_WARNING);
