@@ -4,8 +4,13 @@
 /// Title length, in characters.
 pub const TITLE_MAX: usize = 120;
 
-/// Body length, in characters.
-pub const BODY_MAX: usize = 4000;
+/// Body length of one note, in characters. A longer body is saved as linked parts (see
+/// [`PARTS_MAX`]).
+pub const BODY_MAX: usize = 8000;
+
+/// Most parts one long body is split into when `note_save` or `note_update` saves more than
+/// [`BODY_MAX`] characters.
+pub const PARTS_MAX: usize = 10;
 
 /// Tags per note.
 pub const TAGS_MAX: usize = 8;

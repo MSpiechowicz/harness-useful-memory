@@ -89,12 +89,23 @@ impl Writer {
 
 /// `draft` cleaned and checked.
 pub fn draft(draft: &NoteDraft) -> Result<CleanDraft, StoreError> {
+    cleaned(draft, body(&draft.body)?)
+}
+
+/// `draft` cleaned and checked like [`draft`], except that the body may be longer than
+/// [`BODY_MAX`] (it is masked all the same). The result is not for a store: the long body is saved as
+/// linked parts, each at most [`BODY_MAX`] characters (see `crate::mcp`).
+pub fn long_draft(draft: &NoteDraft) -> Result<CleanDraft, StoreError> {
+    cleaned(draft, redact_text(&block_or_long("body", &draft.body)?))
+}
+
+fn cleaned(draft: &NoteDraft, body: String) -> Result<CleanDraft, StoreError> {
     let title = title(&draft.title)?;
 
     Ok(CleanDraft {
         title_norm: normalize(&title),
         title,
-        body: body(&draft.body)?,
+        body,
         kind: draft.kind,
         tags: tags(&draft.tags)?.join(" "),
         entities: entities(&draft.entities)?,
@@ -104,6 +115,16 @@ pub fn draft(draft: &NoteDraft) -> Result<CleanDraft, StoreError> {
 
 /// `patch` cleaned and checked; fails when it changes nothing.
 pub fn patch(patch: &NotePatch) -> Result<CleanPatch, StoreError> {
+    patched(patch, body_unmasked)
+}
+
+/// `patch` cleaned and checked like [`patch`], except that `append` may be longer than [`BODY_MAX`]
+/// (a text that continues in new linked parts). The result is not for a store.
+pub fn long_patch(patch: &NotePatch) -> Result<CleanPatch, StoreError> {
+    patched(patch, |raw| block_or_long("body", raw))
+}
+
+fn patched(patch: &NotePatch, append: fn(&str) -> Result<String, StoreError>) -> Result<CleanPatch, StoreError> {
     let empty = patch.title.is_none()
         && patch.body.is_none()
         && patch.append.is_none()
@@ -119,7 +140,7 @@ pub fn patch(patch: &NotePatch) -> Result<CleanPatch, StoreError> {
     Ok(CleanPatch {
         title: patch.title.as_deref().map(title).transpose()?,
         body: patch.body.as_deref().map(body_unmasked).transpose()?,
-        append: patch.append.as_deref().map(body_unmasked).transpose()?,
+        append: patch.append.as_deref().map(append).transpose()?,
         kind: patch.kind,
         tags: patch.tags.as_deref().map(tags).transpose()?,
         writer: Writer::new(&patch.provenance),
@@ -131,8 +152,14 @@ pub fn patch(patch: &NotePatch) -> Result<CleanPatch, StoreError> {
 /// current one) with `append` joined, masked after the join so a secret split across the two is
 /// masked as a whole (see [`join_masked`]), and at most [`BODY_MAX`] characters.
 pub fn patched_body(current: &str, patch: &CleanPatch) -> Result<String, StoreError> {
-    let body = patch.body.as_deref().unwrap_or(current);
-    let body = match &patch.append {
+    patched_text(current, patch.body.as_deref(), patch.append.as_deref())
+}
+
+/// [`patched_body`] for a backend that keeps its own cleaned patch: `body` and `append` are the
+/// patch's.
+pub fn patched_text(current: &str, body: Option<&str>, append: Option<&str>) -> Result<String, StoreError> {
+    let body = body.unwrap_or(current);
+    let body = match append {
         Some(append) => join_masked(body, append),
         None => redact_text(body),
     };
@@ -140,7 +167,7 @@ pub fn patched_body(current: &str, patch: &CleanPatch) -> Result<String, StoreEr
     let length = body.chars().count();
     if length > BODY_MAX {
         return Err(StoreError::Invalid(format!(
-            "body would be {length} characters (most {BODY_MAX}); shorten it with body instead of append"
+            "body would be {length} characters (most {BODY_MAX})"
         )));
     }
 
@@ -189,6 +216,28 @@ pub fn title(raw: &str) -> Result<String, StoreError> {
 /// A note body (1 to [`BODY_MAX`] characters, lines kept).
 pub fn body(raw: &str) -> Result<String, StoreError> {
     body_unmasked(raw).map(|body| redact_text(&body))
+}
+
+/// The text of a note body as it is stored once masked, without a limit on its length: the lines
+/// [`block`] keeps, with secrets masked. [`body`] is this text when it is at most [`BODY_MAX`] long. A
+/// long body is masked as a whole, before it is cut into parts, so a secret that straddles a cut is
+/// masked.
+pub fn masked_block(raw: &str) -> String {
+    redact_text(&block(raw))
+}
+
+/// The number of characters of the lines [`block`] keeps of `raw`: what a store bounds a body by,
+/// before secrets are masked.
+pub fn body_length(raw: &str) -> usize {
+    block(raw).chars().count()
+}
+
+/// Whether a store would refuse `raw` as too long for one note body, so it takes linked parts: its
+/// lines ([`body_length`]) or the same lines masked ([`masked_block`]) are over [`BODY_MAX`].
+pub fn is_long(raw: &str) -> bool {
+    let text = block(raw);
+
+    text.chars().count() > BODY_MAX || redact_text(&text).chars().count() > BODY_MAX
 }
 
 /// A note body like [`body`], but with secrets not yet masked: for text that is joined to more
@@ -337,6 +386,17 @@ pub fn block(text: &str) -> String {
 fn visible(character: char) -> bool {
     let mut buffer = [0u8; 4];
     display_safe(character.encode_utf8(&mut buffer))
+}
+
+/// [`block`] of `raw` when it has at least one character, however long it is.
+fn block_or_long(field: &str, raw: &str) -> Result<String, StoreError> {
+    let text = block(raw);
+
+    if text.chars().count() > BODY_MAX {
+        return Ok(text);
+    }
+
+    bounded(field, &text, BODY_MAX)
 }
 
 /// `text` when it has 1 to `max` characters.

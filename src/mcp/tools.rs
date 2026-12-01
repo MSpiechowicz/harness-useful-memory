@@ -109,7 +109,10 @@ fn note_save() -> Value {
          search might use. Never store secrets.",
         json!({
             "title": text(&format!("Short, specific title (1-{TITLE_MAX} characters)")),
-            "body": text(&format!("The knowledge itself, concise (1-{BODY_MAX} characters)")),
+            "body": text(&format!(
+                "The knowledge itself, concise (1-{BODY_MAX} characters per note. A longer body is saved as linked \
+                 parts titled \"Title (1/3)\", \"Title (2/3)\"…)"
+            )),
             "kind": kind(),
             "tags": tags(),
             "entities": {
@@ -135,7 +138,9 @@ fn note_update() -> Value {
             "id": { "type": "integer", "description": "Note id" },
             "title": text(&format!("New title (1-{TITLE_MAX} characters)")),
             "body": text(&format!("New body (1-{BODY_MAX} characters)")),
-            "append": text("Text added to the end of the body"),
+            "append": text(&format!(
+                "Text added to the end of the body. Past {BODY_MAX} characters it continues in a new linked part."
+            )),
             "kind": kind(),
             "tags": tags(),
             "scope": scope(true, "both"),

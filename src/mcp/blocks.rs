@@ -13,6 +13,7 @@ use std::fmt::Write as _;
 use std::path::{MAIN_SEPARATOR, Path};
 
 use super::reply::{age, date};
+use crate::limits::BODY_MAX;
 use crate::store::pending::NOT_LISTED_MESSAGE;
 use crate::store::pending_updates::QUEUED_MESSAGE;
 use crate::store::{Hit, Note, Provenance, Saved, Scope, clean};
@@ -41,6 +42,47 @@ pub fn saved_line(saved: &Saved) -> String {
     }
 
     line
+}
+
+/// `#41, #42, #43`.
+fn id_list(ids: &[i64]) -> String {
+    let ids: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
+    ids.join(", ")
+}
+
+/// `saved as 3 linked parts because the body is over 8000 characters: #41, #42, #43`.
+pub fn split_line(parts: &[i64]) -> String {
+    format!(
+        "saved as {} linked parts because the body is over {BODY_MAX} characters: {}",
+        parts.len(),
+        id_list(parts)
+    )
+}
+
+/// `older parts of this note: #41, #42 (delete them if this save replaces them)`: the first parts of
+/// chains of the same title that have another number of parts.
+pub fn older_parts_line(first_parts: &[i64]) -> String {
+    format!(
+        "older parts of this note: {} (delete them if this save replaces them)",
+        id_list(first_parts)
+    )
+}
+
+/// `the rest continues in new parts: #20 (3/4), #21 (4/4)`, for the parts `(id, k, n)`.
+pub fn new_parts_line(parts: &[(i64, usize, usize)]) -> String {
+    let parts: Vec<String> = parts.iter().map(|(id, k, n)| format!("#{id} ({k}/{n})")).collect();
+
+    format!("the rest continues in new parts: {}", parts.join(", "))
+}
+
+/// `renumbered: #10, #11`: the earlier parts of a chain that got new numbers.
+pub fn renumbered_line(ids: &[i64]) -> String {
+    format!("renumbered: {}", id_list(ids))
+}
+
+/// `note 11 is part 2 of 3, so the text went to the last part, note 12`.
+pub fn redirect_line(asked: i64, k: usize, n: usize, last: i64) -> String {
+    format!("note {asked} is part {k} of {n}, so the text went to the last part, note {last}")
 }
 
 /// `#<id> [<kind>, <scope>, <date>, from "…" via "…"] <title> {entities}` and the indented snippet.

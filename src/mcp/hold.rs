@@ -18,10 +18,12 @@ use super::Server;
 use super::calls::{RememberArgs, Reply, UpdateArgs, parse};
 use super::calls_scripts::{SaveArgs, draft_of};
 use super::guards::{Reason, held, kind_of, refused};
+use super::parts::update;
+use super::parts::{check_whole_body, checked_draft, checked_patch};
 use super::scope::{kind, provenance, scope_arg, target, view};
 use super::script_blocks::shown_text;
 use crate::held::{HeldItem, HeldStore, HeldTool, HoldError};
-use crate::store::{NoteDraft, NotePatch, Provenance, ScriptRef, Target, View, clean};
+use crate::store::{NoteDraft, NotePatch, Provenance, ScriptRef, Target, View};
 use crate::support::redact::redact_text;
 
 /// The longest client name a held item shows.
@@ -103,7 +105,7 @@ fn note_save(server: &mut Server, arguments: &Value) -> Result<(Map<String, Valu
         entities: args.entities.unwrap_or_default(),
         provenance: Provenance::default(),
     };
-    let cleaned = clean::draft(&draft).map_err(|error| error.to_string())?;
+    let cleaned = checked_draft(&draft)?;
     let tags: Vec<&str> = cleaned.tags.split_whitespace().collect();
 
     let mut normal = Map::new();
@@ -137,7 +139,8 @@ fn note_update(server: &mut Server, arguments: &Value) -> Result<(Map<String, Va
         provenance: Provenance::default(),
         expected_revision: None,
     };
-    let cleaned = clean::patch(&patch).map_err(|error| error.to_string())?;
+    check_whole_body(patch.body.as_deref())?;
+    let cleaned = checked_patch(&patch)?;
 
     let note = server
         .store
@@ -146,8 +149,25 @@ fn note_update(server: &mut Server, arguments: &Value) -> Result<(Map<String, Va
         .into_iter()
         .next();
 
+    // An append that would take the chain past the most parts is refused now, not when it is approved.
+    if let Some(note) = &note {
+        update::check_size(server, &view, note, &patch)?;
+    }
+
     let current = match note {
-        Some(note) => super::user::note_current(&note),
+        Some(note) => {
+            let mut current = super::user::note_current(&note);
+
+            // An append to a part that is not the last goes to the last part: the review records
+            // which one, so an approval can tell when it has changed.
+            if patch.append.is_some()
+                && let Some(last) = update::redirect_of(server, &view, &note)
+            {
+                current["appendTo"] = last;
+            }
+
+            current
+        }
         None if super::user::unverifiable(server, args.id) => Value::Null,
         None => {
             return Err(format!(

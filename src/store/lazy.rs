@@ -13,7 +13,7 @@ use super::{
     SavedScript, Script, ScriptDraft, ScriptOrigin, ScriptRef, ScriptStore, ScriptSummary, StoreError, Target,
 };
 
-use crate::backend::Secrets;
+use crate::backend::{Place, Secrets};
 
 /// Opens the store behind it.
 type Opener<S> = Box<dyn FnMut() -> Result<Box<S>, StoreError> + Send>;
@@ -301,6 +301,15 @@ impl MemoryStore for Lazy<dyn MemoryStore> {
 
     fn find_by_title(&mut self, target: &Target, title: &str) -> Result<Option<Note>, StoreError> {
         self.store()?.find_by_title(target, title)
+    }
+
+    fn find_by_title_for_save(
+        &mut self,
+        place: Option<Place>,
+        target: &Target,
+        title: &str,
+    ) -> Result<Vec<Note>, StoreError> {
+        self.store()?.find_by_title_for_save(place, target, title)
     }
 
     fn english_notes(&mut self) -> Result<bool, StoreError> {

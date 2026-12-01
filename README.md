@@ -145,8 +145,8 @@ as the command instead.
 | Tool | What it does |
 | --- | --- |
 | `note_search` | Finds notes by a few keywords, repository notes before global ones. Without a query it lists the most recent notes. With a query it also lists up to 5 saved scripts whose name or description matches one of its words, in a `<saved-scripts>` block after the notes. Agents call it first, at the start of a task |
-| `note_save` | Saves a note: title, body, kind (`outcome`, `problem`, `fix`, `optimisation`, `location`, `decision`, `note`), tags and the entities it is about. A note with the same title in the scope is updated, and similar notes are listed so outdated ones get fixed |
-| `note_update` | Changes a note by id: any of title, body, kind and tags, or appends text to the body |
+| `note_save` | Saves a note: title, body, kind (`outcome`, `problem`, `fix`, `optimisation`, `location`, `decision`, `note`), tags and the entities it is about. A note with the same title in the scope is updated, and similar notes are listed so outdated ones get fixed. A body over 8000 characters is saved as [linked parts](#long-notes) |
+| `note_update` | Changes a note by id: any of title, body, kind and tags, or appends text to the body. An append that takes the note past 8000 characters continues it in a new [linked part](#long-notes) |
 | `note_get` | Reads whole notes by a list of ids (up to 5) |
 | `note_feedback` | Tells which notes of a `note_search` helped with the next step: their ids (up to 20, or an empty list when none did) and, optionally, a few words why (only `ids` is required). Call it only after a search that returned notes. Each note named counts as found useful ([usefulness counters](#usefulness-counters)). It is not a save, so it works while saving is off, paused or reviewed. The optional reason is not stored by harness-memory (it stays in the agent's own transcript and tool-call history). Ids that are not visible to the caller (another repository's notes, team notes hidden on this computer) are reported as `not found` and not counted, and ids that could not be checked (the team database or the hidden list could not be read) are reported as `not checked` and not counted |
 | `note_delete` | Deletes a note by id |
@@ -163,7 +163,7 @@ The note and script tools take an optional `scope` (`repo` or `global`, and `bot
 of the repository, for when the server cannot tell it from its working directory. The server also sends instructions that
 tell agents when to search, when to save, and to update a note rather than add a duplicate.
 
-Per-call limits keep the notes short: a title is at most 120 characters, a body 4000, a note has at most 8 tags and 10
+Per-call limits keep the notes short: a title is at most 120 characters, a body 8000, a note has at most 8 tags and 10
 entities, and search and read replies are capped at a few KiB. The number of notes is not capped.
 
 The script tools also return `structuredContent`: `script_save` `{"script", "created"}`, `script_list` `{"scripts"}`,
@@ -176,6 +176,24 @@ characters, at most 64 and 512 characters), `createdAt`, `updatedAt`, `runCount`
 `approved`: approved by you here, `team`: a team script with `trust_team_scripts` on, `needed`: waits for your approval,
 see [Approving scripts](#approving-scripts)). A refused run returns `{"untrusted": true, "id", "name", "pending"}`,
 where `pending` is `false` (not asked), `"declined"` or `"timeout"`.
+
+### Long notes
+
+A `note_save` with a body over 8000 characters is not refused: it is saved as up to 10 linked notes titled `Title (1/3)`,
+`Title (2/3)` and `Title (3/3)`. Each part keeps the kind, tags and entities, holds at most 8000 characters, and ends with
+a line that names its neighbours, such as `Part 2 of 3 · previous #41 · next #43`. The reply lists the ids of the parts.
+Saving the same text again updates the same notes, and a text that takes more than 10 parts is refused with nothing
+written. Chains of the same title and another number of parts are left alone and listed in the reply, for you to delete
+when the new save replaces them. A title that another note has, which is not that part of a chain, refuses the save.
+
+A `note_update` with `append` does the same when the note would pass 8000 characters: the text continues in a new part
+and the earlier parts are numbered again. An append to a part that is not the last goes to the last part, and the reply
+says so. `harness-memory notes save --json` and `held save --json` keep `id` (the first part) and add `"parts"`, the ids
+of every part, for a note that was cut.
+
+Teammates on a MongoDB or Amazon DocumentDB team database should update harness-memory before anyone writes notes over
+4000 characters: older versions cut a longer body to 4000 characters when they change the title, kind or tags of such a
+note.
 
 ### Scripts
 

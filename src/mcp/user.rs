@@ -9,33 +9,41 @@ use super::Server;
 pub(crate) use super::calls::UpdateError;
 use super::calls::{self, parse};
 use super::calls_scripts::{self, Trusting};
+pub(crate) use super::parts::save::SavedNote;
+use super::parts::update;
+pub(crate) use super::parts::update::Updated;
 use crate::backend::Place;
+use crate::store::Note;
 use crate::store::split::is_local_id;
-use crate::store::{Note, Saved};
 use crate::support::lang::{self, Lang};
 
-/// Saves the note `arguments` describe (`note_save`'s arguments).
-pub(crate) fn save_note(server: &mut Server, arguments: Value) -> Result<Saved, String> {
+/// Saves the note `arguments` describe (`note_save`'s arguments). A body over the limit is saved as
+/// linked parts: the note is the first part, and the others are listed.
+pub(crate) fn save_note(server: &mut Server, arguments: Value) -> Result<SavedNote, String> {
     let args = parse(arguments)?;
     calls::save_note(server, args).map(|(_, saved)| saved)
 }
 
 /// [`save_note`] into the store `place` names, for a scope routed `remote+local` (the caller checks
 /// the routing, and the store refuses any other).
-pub(crate) fn save_note_to(server: &mut Server, arguments: Value, place: Place) -> Result<Saved, String> {
+pub(crate) fn save_note_to(server: &mut Server, arguments: Value, place: Place) -> Result<SavedNote, String> {
     let args = parse(arguments)?;
     calls::save_note_to(server, args, Some(place)).map(|(_, saved)| saved)
 }
 
 /// [`update_note`] that changes the note only if it is still at revision `expect` (when given), and
-/// tells that apart from another failure.
+/// tells that apart from another failure. An append past the limit continues the note in new parts.
+/// `expect_target` is the revision the last part of the chain was reviewed at, for an append to
+/// another part that goes there.
 pub(crate) fn update_note_expecting(
     server: &mut Server,
     arguments: Value,
     expect: Option<i64>,
-) -> Result<Saved, UpdateError> {
+    expect_target: Option<i64>,
+) -> Result<Updated, UpdateError> {
     let mut args: calls::UpdateArgs = parse(arguments).map_err(UpdateError::Failed)?;
     args.expect_revision = expect;
+    args.expect_target_revision = expect_target;
     calls::update_note_typed(server, args)
 }
 
@@ -105,6 +113,13 @@ pub(crate) fn note_current(note: &Note) -> Value {
         "scope": note.scope.as_str(),
         "revision": note.revision,
     })
+}
+
+/// Where an append to `note` goes when that is not the note itself (see [`update::redirect_of`]), as
+/// `{"id", "revision"}`: the last part of its chain. `None` for any other note.
+pub(crate) fn redirect_of(server: &mut Server, scope: Option<&str>, note: &Note) -> Option<Value> {
+    let view = super::scope::view(server, scope, None).ok()?;
+    update::redirect_of(server, &view, note)
 }
 
 /// What the user is told on stderr when their own note is not in English and the store keeps

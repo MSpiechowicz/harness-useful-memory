@@ -6,6 +6,7 @@ mod common;
 mod postgres_support;
 
 use common::{both, draft, global_only, repo, repo_only};
+use harness_memory::limits::BODY_MAX;
 use harness_memory::store::{Forget, Link, MemoryStore, NoteKind, NotePatch, Scope, StoreError, Target};
 use postgres_support::database;
 use pretty_assertions::assert_eq;
@@ -111,7 +112,7 @@ fn update_patches_fields_and_refuses_conflicts() {
     assert!(matches!(elsewhere, Err(StoreError::NotFound(_))));
 
     let too_long = NotePatch {
-        append: Some("x".repeat(3990)),
+        append: Some("x".repeat(BODY_MAX - 10)),
         ..NotePatch::default()
     };
     assert!(matches!(
@@ -267,12 +268,13 @@ fn per_call_limits_are_enforced() {
     ));
     assert!(invalid(store.remember(&target, &draft("   ", "body", NoteKind::Note))));
     assert!(invalid(store.remember(&target, &draft("title", "", NoteKind::Note))));
-    assert!(invalid(
-        store.remember(&target, &draft("title", &"b".repeat(4001), NoteKind::Note))
-    ));
+    assert!(invalid(store.remember(
+        &target,
+        &draft("title", &"b".repeat(BODY_MAX + 1), NoteKind::Note)
+    )));
     assert!(!invalid(store.remember(
         &target,
-        &draft(&"t".repeat(120), &"b".repeat(4000), NoteKind::Note)
+        &draft(&"t".repeat(120), &"b".repeat(BODY_MAX), NoteKind::Note)
     )));
 
     let mut tags = draft("tags", "body", NoteKind::Note);

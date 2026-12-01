@@ -21,6 +21,7 @@ mod guard_repos;
 mod guards;
 mod hold;
 mod input;
+mod parts;
 pub mod protocol;
 mod reply;
 mod saving;

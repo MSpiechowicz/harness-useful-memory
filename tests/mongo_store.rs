@@ -191,7 +191,7 @@ fn mongo_update_patches_fields_and_refuses_conflicts() {
     assert!(matches!(elsewhere, Err(StoreError::NotFound(_))));
 
     let too_long = NotePatch {
-        append: Some("x".repeat(3990)),
+        append: Some("x".repeat(BODY_MAX - 10)),
         ..NotePatch::default()
     };
     assert!(invalid(store.update(&both(REPO), first.id, &too_long)));
@@ -352,12 +352,13 @@ fn mongo_per_call_limits_are_enforced() {
     ));
     assert!(invalid(store.remember(&target, &draft("   ", "body", NoteKind::Note))));
     assert!(invalid(store.remember(&target, &draft("title", "", NoteKind::Note))));
-    assert!(invalid(
-        store.remember(&target, &draft("title", &"b".repeat(4001), NoteKind::Note))
-    ));
+    assert!(invalid(store.remember(
+        &target,
+        &draft("title", &"b".repeat(BODY_MAX + 1), NoteKind::Note)
+    )));
     assert!(!invalid(store.remember(
         &target,
-        &draft(&"t".repeat(120), &"b".repeat(4000), NoteKind::Note)
+        &draft(&"t".repeat(120), &"b".repeat(BODY_MAX), NoteKind::Note)
     )));
 
     let mut tags = draft("tags", "body", NoteKind::Note);
@@ -1064,12 +1065,18 @@ fn mongo_oversized_fields_written_by_hand_are_cut_by_the_server() {
         .run()
         .expect("write by hand");
 
+    // The server reads one character over each limit, so a value written by hand stays recognizably too
+    // long.
     let bounded = |note: &Note| {
-        assert!(note.title.chars().count() <= TITLE_MAX, "title {}", note.title.len());
-        assert!(note.body.chars().count() <= BODY_MAX, "body {}", note.body.len());
+        assert!(
+            note.title.chars().count() <= TITLE_MAX + 1,
+            "title {}",
+            note.title.len()
+        );
+        assert!(note.body.chars().count() <= BODY_MAX + 1, "body {}", note.body.len());
         assert!(note.tags.len() <= TAGS_MAX, "tags {}", note.tags.len());
         assert!(
-            note.provenance.source.as_ref().is_none_or(|source| source.len() <= 64),
+            note.provenance.source.as_ref().is_none_or(|source| source.len() <= 65),
             "source"
         );
     };
@@ -1091,7 +1098,7 @@ fn mongo_oversized_fields_written_by_hand_are_cut_by_the_server() {
         .iter()
         .chain(&store.search(&query("", both(REPO))).expect("recent"))
     {
-        assert!(hit.title.chars().count() <= TITLE_MAX, "title {}", hit.title.len());
+        assert!(hit.title.chars().count() <= TITLE_MAX + 1, "title {}", hit.title.len());
         assert!(
             hit.snippet.chars().count() <= SNIPPET_MAX,
             "snippet {}",
@@ -1100,11 +1107,11 @@ fn mongo_oversized_fields_written_by_hand_are_cut_by_the_server() {
     }
 
     let prefix = store.search(&query("hayst", both(REPO))).expect("prefix search");
-    assert!(prefix.iter().all(|hit| hit.title.chars().count() <= TITLE_MAX));
+    assert!(prefix.iter().all(|hit| hit.title.chars().count() <= TITLE_MAX + 1));
 
     let similar = store.similar(&both(REPO), other.id, 3).expect("similar to the other");
     assert_eq!(ids(&similar), vec![huge.id]);
-    assert!(similar[0].title.chars().count() <= TITLE_MAX);
+    assert!(similar[0].title.chars().count() <= TITLE_MAX + 1);
 
     store
         .similar(&both(REPO), huge.id, 3)
