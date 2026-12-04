@@ -1,3 +1,11 @@
+## [3.6.1](https://github.com/MSpiechowicz/harness-useful-memory/compare/v3.6.0...v3.6.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **deps:** update pin-project-lite to 0.2.19, 0.2.17 was yanked ([7d3edb8](https://github.com/MSpiechowicz/harness-useful-memory/commit/7d3edb8449753be795a19dd95670033fd538bca9))
+* **mcp:** let note_get take one id as id or a bare number ([cad92e0](https://github.com/MSpiechowicz/harness-useful-memory/commit/cad92e00ab9fa5c8994048caf339da12742bf163))
+
 # [3.6.0](https://github.com/MSpiechowicz/harness-useful-memory/compare/v3.5.1...v3.6.0) (2026-12-01)
 
 
