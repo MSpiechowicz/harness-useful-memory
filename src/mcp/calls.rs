@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, Error as _};
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use super::Server;
@@ -145,9 +145,28 @@ struct SearchArgs {
 
 #[derive(Deserialize)]
 struct GetArgs {
+    /// Also read from `id` and from a bare number: an agent that guesses the arguments of a tool
+    /// whose schema it has not loaded often sends `{"id": 12}`.
+    #[serde(alias = "id", deserialize_with = "one_or_many")]
     ids: Vec<i64>,
     scope: Option<String>,
     project_path: Option<String>,
+}
+
+/// Reads a list of note ids, or one id as a list of one.
+fn one_or_many<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<i64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Ids {
+        One(i64),
+        Many(Vec<i64>),
+    }
+
+    match Ids::deserialize(deserializer) {
+        Ok(Ids::One(id)) => Ok(vec![id]),
+        Ok(Ids::Many(ids)) => Ok(ids),
+        Err(_) => Err(D::Error::custom("ids must be a list of note ids, such as [12, 15]")),
+    }
 }
 
 #[derive(Deserialize)]
@@ -864,5 +883,35 @@ mod global_slot_tests {
         ];
 
         assert_eq!(slotted(hits, true), [1, 2, 3]);
+    }
+}
+
+#[cfg(test)]
+mod get_args_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn ids(arguments: Value) -> Result<Vec<i64>, String> {
+        parse::<GetArgs>(arguments).map(|args| args.ids)
+    }
+
+    #[test]
+    fn reads_a_list_of_ids() {
+        assert_eq!(ids(json!({ "ids": [12, 15] })), Ok(vec![12, 15]));
+    }
+
+    #[test]
+    fn reads_one_id_under_either_name() {
+        assert_eq!(ids(json!({ "id": 1000000040 })), Ok(vec![1000000040]));
+        assert_eq!(ids(json!({ "ids": 12 })), Ok(vec![12]));
+        assert_eq!(ids(json!({ "id": [12] })), Ok(vec![12]));
+    }
+
+    #[test]
+    fn refuses_missing_or_wrong_ids() {
+        assert!(ids(json!({})).unwrap_err().contains("missing field `ids`"));
+        assert!(ids(json!({ "ids": ["12"] })).unwrap_err().contains("such as [12, 15]"));
+        assert!(ids(json!({ "id": 1, "ids": [2] })).is_err());
     }
 }
